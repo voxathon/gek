@@ -29,7 +29,8 @@ A role template describes a kind of worker, not a task. It usually says:
   - mandate: what this role is for
   - reads: which refs and paths it should pay attention to
   - writes: which path prefixes it may commit changes under
-  - powers: shell, merge, interrupt, kill (which roles it may kill),
+  - powers: shell, merge, interrupt, vision (may look at images), kill (which
+    roles it may kill),
     mcp (which MCP servers and tools it sees)
   - temperament (optional): how cautious or aggressive, how verbose,
     when to hand off
@@ -98,6 +99,8 @@ def agent_system(role: Role, agent_id: str, branch: str, goal: str, limits: str 
         powers.append("merge (merge branches into main)")
     if p.interrupt:
         powers.append("interrupt (post to the orchestrator's inbox, waking it)")
+    if p.vision:
+        powers.append("vision (view_image shows you PNG/JPEG/GIF/WebP files)")
     if p.kill:
         powers.append(f"kill agents of roles: {', '.join(p.kill)}")
     for server, globs in p.mcp.items():

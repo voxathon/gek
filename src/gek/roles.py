@@ -7,6 +7,7 @@ Powers a role can hold (all checked against config.ceiling):
   shell      bool               may run shell commands in its worktree
   merge      bool               may merge branches into main
   interrupt  bool               may post to swarm/inbox (wakes the orchestrator)
+  vision     bool               may look at images in its worktree (view_image)
   kill       [role names]       may kill agents of these roles ("*" = any)
   mcp        {source: [globs]}  tool sources (MCP servers, tool-providing plugins) and which
                                 of their tools it sees; `tools` is accepted as another name
@@ -31,6 +32,7 @@ class Powers:
     shell: bool = False
     merge: bool = False
     interrupt: bool = False
+    vision: bool = False
     kill: list[str] = field(default_factory=list)
     mcp: dict[str, list[str]] = field(default_factory=dict)
 
@@ -58,6 +60,7 @@ class Role:
             shell=bool(p.get("shell", False)),
             merge=bool(p.get("merge", False)),
             interrupt=bool(p.get("interrupt", False)),
+            vision=bool(p.get("vision", False)),
             kill=[str(x) for x in (p.get("kill") or [])],
             mcp={str(k): [str(g) for g in (v or ["*"])]
                  for k, v in {**(p.get("tools") or {}), **(p.get("mcp") or {})}.items()},
@@ -126,7 +129,7 @@ def validate(role: Role, ceiling: dict[str, Any], mcp_servers: Any,
     if not role.mandate:
         errs.append("mandate is required")
     p = role.powers
-    for flag in ("shell", "merge", "interrupt"):
+    for flag in ("shell", "merge", "interrupt", "vision"):
         if getattr(p, flag) and not ceiling.get(flag, False):
             errs.append(f"power {flag!r} is above the ceiling")
     ck = ceiling.get("kill", [])

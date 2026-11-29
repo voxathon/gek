@@ -357,7 +357,7 @@ class Swarm:
             return "ok, halting the swarm"
 
         powers_schema = obj(
-            shell=B, merge=B, interrupt=B, kill=arr(),
+            shell=B, merge=B, interrupt=B, vision=B, kill=arr(),
             mcp={"type": "object", "description": "server name -> list of tool name globs",
                  "additionalProperties": arr()})
         box.add("read_log", "Read the git log. refs: branch names (main, swarm/chatter, swarm/roles, "

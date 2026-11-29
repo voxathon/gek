@@ -132,7 +132,7 @@ def feed_line(kind: str, actor: str, d: dict[str, Any]) -> str | None:
     if kind == "role_written":
         r = d.get("role") or {}
         p = r.get("powers") or {}
-        pw = [k for k in ("shell", "merge", "interrupt") if p.get(k)]
+        pw = [k for k in ("shell", "merge", "interrupt", "vision") if p.get(k)]
         if p.get("kill"):
             pw.append("kill:" + ",".join(p["kill"]))
         if p.get("mcp"):

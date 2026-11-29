@@ -273,6 +273,7 @@ and the rejection is logged.
 | `shell` | `run` tool: shell commands in its worktree |
 | `merge` | `merge` and `diff` tools: merge branches into main (conflicts are reported, main untouched) |
 | `interrupt` | `interrupt` tool: post to the inbox, which wakes the orchestrator |
+| `vision` | `view_image` tool: look at a PNG, JPEG, GIF or WebP file in its worktree (or on a branch, with `ref`). The image is sent as a base64 data URL in a user message after the step's tool results; only the newest `agents.keep_images` (default 3) stay in the history, and base64 never goes into the logs. Needs a vision model. Over `gek mcp-serve` it comes back as MCP image content. |
 | `kill: [roles]` | `kill` and `list_agents` tools for agents of those roles (`"*"` = any) |
 | `mcp: {server: [tool globs]}` | connect to that MCP server and see only matching tools, as `mcp__<server>__<tool>` |
 
@@ -504,6 +505,7 @@ agents, and the git log since the last wake. It ends the wake with `sleep` or
 | `agents.max_alive`, `agents.max_steps` | swarm size cap, steps per agent (a role can set its own `max_steps`, and a `max_tokens` cap per agent) |
 | `agents.max_tool_output_chars`, `agents.shell_timeout_s` | tool output cap, shell timeout |
 | `agents.compact_at_tokens`, `agents.compact_keep_recent` | see Compaction |
+| `agents.max_image_bytes`, `agents.keep_images` | `view_image` size cap (default 5 MB), images kept in an agent's history (default 3) |
 | `agents.sandbox`, `agents.sandbox_network`, `agents.sandbox_hide`, `agents.sandbox_writable` | see Sandbox |
 | `agents.env_notes` | lines every agent and the orchestrator see, e.g. `["uv is installed: use uv run", "pytest is installed"]` |
 | `agents.status_every_steps` | how often agents get a `[gek: step N/M, T tokens used]` line (every step once near a cap) |

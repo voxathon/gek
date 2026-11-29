@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import time
@@ -22,6 +23,43 @@ if TYPE_CHECKING:
     from .swarm import Swarm
 
 CONTEXT_SOFT_LIMIT = 250_000  # chars; older tool outputs get elided past this
+
+# view_image: sniffed by magic bytes, never by extension
+IMAGE_MAGIC = [(b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+               (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif")]
+
+
+def sniff_image(data: bytes) -> str | None:
+    for magic, mime in IMAGE_MAGIC:
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def sans_images(msg: dict[str, Any]) -> dict[str, Any]:
+    """A copy of msg with image parts swapped for a short placeholder. Used for the transcript
+    log, size estimates and compaction, so base64 never lands in logs or summaries."""
+    c = msg.get("content")
+    if not isinstance(c, list):
+        return msg
+    parts = []
+    for part in c:
+        if isinstance(part, dict) and part.get("type") == "image_url":
+            url = str((part.get("image_url") or {}).get("url", ""))
+            parts.append({"type": "text", "text": f"[image, {len(url):,} chars of data URL]"})
+        else:
+            parts.append(part)
+    return {**msg, "content": parts}
+
+
+def content_text(c: Any) -> str:
+    """Message content as plain text (list content: its text parts, images as [image])."""
+    if isinstance(c, list):
+        return "\n".join(str(p.get("text", "")) if p.get("type") == "text" else "[image]"
+                         for p in c if isinstance(p, dict))
+    return str(c or "")
 
 # What an agent's shell command inherits from the harness environment. Nothing else gets through:
 # os.environ holds the API key and the harness's own settings.
@@ -90,6 +128,7 @@ class Agent:
         self.messages: list[dict[str, Any]] = []
         self.compactions = 0
         self._compact_min = 0  # don't try again below this prompt size (after a failure or a big tail)
+        self._pending_images: list[tuple[str, str]] = []  # (label, data URL) shown after this step's results
 
     # ---------------------------------------------------------------- paths
     def _path(self, rel: str) -> Path:
@@ -122,6 +161,11 @@ class Agent:
             b.add("commit", "Commit all changes in your worktree to your branch. Fails if you "
                   "changed paths outside your writes scope.",
                   obj(["message"], message=S), self.t_commit)
+        if r.powers.vision:
+            b.add("view_image", "Look at an image file (PNG, JPEG, GIF or WebP) in your worktree, or "
+                  "on another branch with ref. The image is shown to you right after this step's "
+                  "tool results. Older images are dropped from your history, so note what you see.",
+                  obj(["path"], path=S, ref=S), self.t_view_image)
         if r.powers.shell:
             b.add("run", "Run a shell command in your worktree. Returns exit code and output.",
                   obj(["command"], command=S, timeout_s=I), self.t_run)
@@ -177,6 +221,61 @@ class Agent:
         if not p.is_file():
             return f"ERROR: no file {path}"
         return p.read_text(encoding="utf-8", errors="replace")
+
+    async def t_view_image(self, path: str, ref: str = "") -> str:
+        path = path.replace("\\", "/")
+        limit = int(self.swarm.cfg.section("agents").get("max_image_bytes", 5_000_000))
+        if ref:
+            proc = await asyncio.create_subprocess_exec(
+                "git", "--git-dir", str(self.swarm.repo.path), "show", f"refs/heads/{ref}:{path}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            data, _ = await proc.communicate()
+            if proc.returncode != 0:
+                return f"ERROR: {path} not found on {ref}"
+        else:
+            p = self._path(path)
+            if not p.is_file():
+                return f"ERROR: no file {path}"
+            if p.stat().st_size > limit:
+                return f"ERROR: {path} is {p.stat().st_size:,} bytes; the limit is {limit:,} (shrink it first)"
+            data = p.read_bytes()
+        if len(data) > limit:
+            return f"ERROR: {path} is {len(data):,} bytes; the limit is {limit:,} (shrink it first)"
+        mime = sniff_image(data)
+        if mime is None:
+            return f"ERROR: {path} is not a PNG, JPEG, GIF or WebP image"
+        label = f"{ref}:{path}" if ref else path
+        url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        self._pending_images.append((label, url))
+        return f"ok: {label} ({mime}, {len(data):,} bytes) is attached after this step's results"
+
+    def _images_message(self) -> dict[str, Any] | None:
+        """The user message carrying images queued by view_image this step. Tool results can't
+        hold images in the chat format, so they ride in a user message right after them."""
+        if not self._pending_images:
+            return None
+        parts: list[dict[str, Any]] = [{"type": "text", "text": "[gek: images you asked to view]"}]
+        for label, url in self._pending_images:
+            parts.append({"type": "text", "text": f"image: {label}"})
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        self._pending_images = []
+        return {"role": "user", "content": parts}
+
+    def _prune_images(self) -> None:
+        """Keep only the newest agents.keep_images images in the history we resend."""
+        keep = int(self.swarm.cfg.section("agents").get("keep_images", 3))
+        seen = 0
+        for m in reversed(self.messages):
+            c = m.get("content")
+            if not isinstance(c, list):
+                continue
+            for i in range(len(c) - 1, -1, -1):
+                part = c[i]
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    seen += 1
+                    if seen > keep:
+                        c[i] = {"type": "text", "text": "(image dropped to save context; "
+                                "view_image it again if you need it)"}
 
     async def t_write_file(self, path: str, content: str) -> str:
         p = self._path(path)
@@ -295,7 +394,7 @@ class Agent:
     # ----------------------------------------------------------------- loop
     def _record(self, msg: dict[str, Any]) -> None:
         self.messages.append(msg)
-        self.swarm.log.transcript(self.h.id, msg)
+        self.swarm.log.transcript(self.h.id, sans_images(msg))
 
     def _shrink_written(self, tc: dict[str, Any]) -> None:
         """After write_file runs, drop the file body from the history we resend. The file is on
@@ -331,13 +430,13 @@ class Agent:
             role = m.get("role")
             if role == "assistant":
                 if m.get("content"):
-                    parts.append(f"YOU: {m['content'][:2000]}")
+                    parts.append(f"YOU: {content_text(m['content'])[:2000]}")
                 for tc in m.get("tool_calls") or []:
                     parts.append(f"YOU CALLED {tc['function']['name']}({tc['function']['arguments'][:600]})")
             elif role == "tool":
-                parts.append(f"RESULT: {m.get('content', '')[:1500]}")
+                parts.append(f"RESULT: {content_text(m.get('content'))[:1500]}")
             else:
-                parts.append(f"{str(role).upper()}: {str(m.get('content', ''))[:3000]}")
+                parts.append(f"{str(role).upper()}: {content_text(m.get('content'))[:3000]}")
         text = "\n\n".join(parts)
         return text if len(text) <= max_chars else "...(earliest part cut)...\n" + text[-max_chars:]
 
@@ -351,7 +450,7 @@ class Agent:
             return
         size = self.swarm.llm.last_prompt_tokens(self.h.id)
         if not size:  # provider didn't say: estimate ~4 chars per token
-            size = sum(len(json.dumps(m, default=str)) for m in self.messages) // 4
+            size = sum(len(json.dumps(sans_images(m), default=str)) for m in self.messages) // 4
         if size < max(at, self._compact_min):
             return
         cut = self._tail_start(int(cfg.get("compact_keep_recent", 8)))
@@ -390,7 +489,7 @@ class Agent:
             f"{summary}")}
         self.messages = self.messages[:2] + [note] + self.messages[cut:]
         self.compactions += 1
-        after = sum(len(json.dumps(m, default=str)) for m in self.messages) // 4
+        after = sum(len(json.dumps(sans_images(m), default=str)) for m in self.messages) // 4
         # a kept tail that's already near the threshold would otherwise compact every step
         self._compact_min = after + at // 2
         self.swarm.log.transcript(self.h.id, note)
@@ -399,7 +498,7 @@ class Agent:
                              n=self.compactions)
 
     def _elide(self, force: bool = False) -> None:
-        total = sum(len(json.dumps(m, default=str)) for m in self.messages)
+        total = sum(len(json.dumps(sans_images(m), default=str)) for m in self.messages)
         if total <= CONTEXT_SOFT_LIMIT and not force:
             return
         for m in self.messages[2:-12]:
@@ -501,6 +600,7 @@ class Agent:
                 h.steps += 1
                 await self._maybe_compact(model)
                 self._elide()
+                self._prune_images()
                 msg = await sw.llm.chat(h.id, model, self.messages, tools)
                 self._record(msg)
                 calls = msg.get("tool_calls") or []
@@ -523,6 +623,9 @@ class Agent:
                     results[-1]["content"] += line
                 for r in results:
                     self._record(r)
+                images = self._images_message()
+                if images is not None:
+                    self._record(images)
                 if self.finished is not None:
                     how = "finish"
                     h.summary = self.finished

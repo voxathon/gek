@@ -131,8 +131,14 @@ async def serve(cfg: Config, agent_id: str) -> None:
 
     async def on_call_tool(ctx, params) -> types.CallToolResult:
         out = await box.run(params.name, json.dumps(params.arguments or {}))
-        return types.CallToolResult(content=[types.TextContent(type="text", text=out)],
-                                    isError=out.startswith("ERROR"))
+        content: list = [types.TextContent(type="text", text=out)]
+        # view_image queues data URLs for the next chat turn; over MCP they go back natively
+        for _label, url in agent._pending_images:
+            head, _, data = url.partition(",")
+            content.append(types.ImageContent(type="image", data=data,
+                                              mimeType=head.removeprefix("data:").split(";")[0]))
+        agent._pending_images = []
+        return types.CallToolResult(content=content, isError=out.startswith("ERROR"))
 
     server = Server("gek", version=__import__("gek").__version__,
                     instructions=f"Tools for gek agent {agent_id} (role {agent.h.role.name}) "
